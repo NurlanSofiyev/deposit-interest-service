@@ -1,0 +1,9 @@
+spring:
+  application:
+    name: time-deposits
+  flyway:
+    # db/seed holds demo data only; tests load just db/migration.
+    locations: classpath:db/migration,classpath:db/seed
+  mvc:
+    problemdetails:
+      enabled: true
