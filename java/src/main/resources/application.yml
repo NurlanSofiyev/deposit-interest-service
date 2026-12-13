@@ -7,3 +7,7 @@ spring:
   mvc:
     problemdetails:
       enabled: true
+springdoc:
+  swagger-ui:
+    # Swagger UI shows the hand-written contract (the single source of truth), not a spec generated from code.
+    url: /openapi/time-deposits.yaml
