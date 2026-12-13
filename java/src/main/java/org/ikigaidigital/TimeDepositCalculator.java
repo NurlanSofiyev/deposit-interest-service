@@ -5,32 +5,31 @@ import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 
 public class TimeDepositCalculator {
+
+    private static final Map<String, InterestRule> RULES_BY_PLAN_TYPE = Map.of(
+            "basic", new AnnualRateInterestRule(0.01, age -> age > 30),
+            "student", new AnnualRateInterestRule(0.03, age -> age > 30 && age < 366),
+            "premium", new AnnualRateInterestRule(0.05, age -> age > 45));
+
     public void updateBalance(List<TimeDeposit> xs, LocalDate asOfDate) {
-        for (int i = 0; i < xs.size(); i++) {
-            double interest = 0;
-            long age = ChronoUnit.DAYS.between(xs.get(i).getOpenedDate(), asOfDate);
+        for (TimeDeposit deposit : xs) {
+            long ageInDays = ChronoUnit.DAYS.between(deposit.getOpenedDate(), asOfDate);
+            double interest = RULES_BY_PLAN_TYPE.getOrDefault(deposit.getPlanType(), InterestRule.NO_INTEREST)
+                    .monthlyInterest(deposit, ageInDays);
 
-            if (age > 30) {
-                if (xs.get(i).getPlanType().equals("student")) {
-                    if (age < 366) {
-                        interest += xs.get(i).getBalance() * 0.03 / 12;
-                    }
-                } else if (xs.get(i).getPlanType().equals("premium")) {
-                    if (age > 45) {
-                        interest += xs.get(i).getBalance() * 0.05 / 12;
-                    }
-                } else if (xs.get(i).getPlanType().equals("basic")) {
-                    interest += xs.get(i).getBalance() * 0.01 / 12;
-                }
-            }
-
-            double a2d = xs.get(i).getBalance() + (new BigDecimal(interest).setScale(2, RoundingMode.HALF_UP)).doubleValue();
-            xs.get(i).setBalance(a2d);
+            deposit.setBalance(deposit.getBalance() + roundToCents(interest));
             if (interest > 0) {
-                xs.get(i).setLastInterestAppliedDate(asOfDate);
+                deposit.setLastInterestAppliedDate(asOfDate);
             }
         }
+    }
+
+    // new BigDecimal(double) rounds the exact binary value, e.g. 0.015 is 0.01499... and rounds down to 0.01.
+    // BigDecimal.valueOf or Math.round would round it up and change production results.
+    private static double roundToCents(double interest) {
+        return new BigDecimal(interest).setScale(2, RoundingMode.HALF_UP).doubleValue();
     }
 }
