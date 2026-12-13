@@ -1,142 +1,135 @@
-# Time Deposit Refactoring Kata - Take-Home Assignment
+# Time Deposit Interest Service
 
-## Background
+A REST API and a PostgreSQL database built around an existing, production-proven interest calculator for time
+deposits. The calculator's results are unchanged; tests with literal expected values prove it.
 
-At XA Bank, a junior developer implemented the domain logic for a time deposit (savings)
-product. The calculation **works correctly and is running in production**. What is missing is
-everything around it: there is no API and no persistence.
+The original brief and starter code are in this repository's git history.
 
-Your job is to build that missing layer around the existing calculator.
+## Run it
 
-The existing `TimeDepositCalculator.updateBalance` method is **functioning correctly** in
-production; keep its behaviour unchanged.
+Prerequisites: **JDK 17+** and **Docker** (running).
 
-The starter projects in this repository are that developer's original code, and **the code is
-the source of truth**. The description below is here to help you understand what it does — if
-the words and the code ever disagree, the code wins.
+```bash
+cd java
+./mvnw spring-boot:run
+```
 
-## Starters
+This starts PostgreSQL from `java/compose.yaml`, creates the tables, loads six demo deposits and serves the API on
+<http://localhost:8080>. No local Maven installation is needed; `./mvnw` downloads the right version.
 
-The same calculator is provided in five languages. **Pick exactly ONE** and build your solution
-in it.
+Run the tests (Docker needed: the API tests use a real PostgreSQL through Testcontainers):
 
-| Folder | Language | Build / test |
-|--------|----------|--------------|
-| `java/` | Java | `mvn test` |
-| `kotlin/` | Kotlin | `mvn test` |
-| `c#/` | C# | `dotnet test c#/time-deposit-kata-net.sln` |
-| `python/` | Python | `python3 -m unittest` (run from `python/`) |
-| `typescript/` | TypeScript | `yarn test` (this starts Jest in watch mode — press `q` to quit) |
+```bash
+cd java
+./mvnw test
+```
 
-Prerequisites: JDK 17 for `java/` and `kotlin/` (run `mvn` from inside those folders), .NET 9 for
-`c#/`, Node 16+ for `typescript/`, Python 3 for `python/`.
+## Try it with Swagger
 
-Java is the reference implementation. If a port of the calculator ever disagrees with the Java
-numbers, **Java defines what is correct**.
+Open <http://localhost:8080/swagger-ui.html>. It shows the contract
+[`time-deposits.yaml`](java/src/main/resources/static/openapi/time-deposits.yaml).
 
-## Existing behaviour (what the code does)
+1. **List the deposits.** `GET /time-deposits` → *Try it out* → *Execute*. You get six demo deposits; deposit 1
+   has two withdrawals.
+2. **Apply one month of interest.** `POST /time-deposits/balance-updates` → *Try it out*:
+   - `Idempotency-Key`: keep the example `run-2024-03-01`, or type any new value;
+   - `date`: `2024-03-01` (leave it empty to use today);
+   - *Execute*. The response describes the run: `runId`, `asOfDate`, `depositsProcessed`, `executedAt`.
+3. **See the result.** Run the `GET` again. As of 2024-03-01 only deposit 1 (basic, 60 days old) and deposit 4
+   (premium, 121 days old) earn interest: 12,000.00 → **12,010.00** and 24,000.00 → **24,100.00**, both stamped
+   `lastInterestAppliedDate: 2024-03-01`. The others are too young, past their plan's window, or on an unknown plan.
+4. **Retry safely.** *Execute* the same `POST` again. You get the same body plus the header
+   `Idempotent-Replayed: true`, and no balance changes.
+5. **Misuse.** The same key with another date returns `422`. No key at all returns `400`. A **new** key pays
+   another month, as the calculator defines.
 
-`TimeDepositCalculator.updateBalance` takes the list of time deposits and an as-of date, and
-updates each deposit's balance in place.
+The same with curl:
 
-All rates are **annual**. The plan rules are:
+```bash
+curl -s http://localhost:8080/time-deposits
+curl -s -X POST -H 'Idempotency-Key: run-2024-03-01' \
+  'http://localhost:8080/time-deposits/balance-updates?date=2024-03-01'
+```
 
-| Plan type (`planType`) | Annual rate | Earns interest when |
-|------------------------|-------------|---------------------|
-| `basic` | 1% | age > 30 days |
-| `student` | 3% | 30 < age < 366 days |
-| `premium` | 5% | age > 45 days |
-| anything else | — | never |
+## Endpoints
 
-- **Age** is the number of whole days between a deposit's `openedDate` and the as-of date.
-- Each call adds one month of interest to the balance: `balance × annualRate / 12`.
-- The interest is **rounded to 2 decimal places with half-up rounding** — in the Java reference
-  `new BigDecimal(interest).setScale(2, RoundingMode.HALF_UP)` — and then added to the balance.
-- No plan earns anything while **age ≤ 30 days**.
-- When a run calculates interest greater than zero for a deposit, the calculator **records the
-  as-of date in `lastInterestAppliedDate`**. It never reads that field back.
-- **Unknown `planType` values earn nothing.**
+| Method and path | What it does |
+|---|---|
+| `GET /time-deposits` | Every deposit with `id`, `planType`, `balance`, `openedDate`, `lastInterestAppliedDate` and its `withdrawals`. |
+| `POST /time-deposits/balance-updates?date=YYYY-MM-DD` | Applies one month of interest to every deposit as of `date` (default: today). Requires `Idempotency-Key`. |
 
-The test files shipped with the starters are placeholders: they construct a deposit and assert
-nothing about its balance.
+Every response carries `X-Correlation-Id` (the caller's value, or a generated one); it appears in every log line of
+the request together with the idempotency key.
 
-## What you must build
+## Architecture
 
-1. **A REST API with exactly two endpoints:**
-   - retrieve all time deposits;
-   - update the balances of all time deposits. This endpoint accepts an **optional date
-     parameter that defaults to today**.
-   - OpenAPI/Swagger documentation (and any health endpoint) does **not** count towards the
-     "exactly two".
-2. **Persistence:** store the time deposits in a database. Seeding that database with your own
-   data is your job and is **not** an endpoint.
-3. **The retrieval endpoint returns each deposit as** `id`, `planType`, `balance`, `openedDate`,
-   `lastInterestAppliedDate`, `withdrawals`.
-4. **Tables:**
+Hexagonal: dependencies point inwards, and [`ArchitectureTest`](java/src/test/java/org/ikigaidigital/ArchitectureTest.java)
+fails the build if they don't.
 
-   `timeDeposits`
+```
+adapter.in.web ─────────► application ─────────► domain (org.ikigaidigital)
+(controller, filter)      (use cases, ports)      (TimeDeposit, TimeDepositCalculator, InterestRule, …)
+                               ▲
+adapter.out.persistence ───────┘ implements the ports with JDBC
+bootstrap: Spring Boot main class and wiring of the framework-free domain
+```
 
-   | Column | Type |
-   |--------|------|
-   | `id` | Integer (primary key) |
-   | `planType` | String (required) |
-   | `openedDate` | Date (required) |
-   | `lastInterestAppliedDate` | Date (nullable) |
-   | `balance` | Decimal (required) |
+- **Domain**: `TimeDeposit` is untouched. `TimeDepositCalculator.updateBalance(List, LocalDate)` keeps its
+  signature and behaviour; the plan rules moved out of the if/else chain into one `InterestRule` per plan type, so a
+  new plan is one new entry (or one new `InterestRule` for more complex terms) without touching the others.
+- **Application**: `TimeDepositQueryService` (read) and `BalanceUpdateService` (write) own the transactions.
+- **Contract first**: the controller implements interfaces generated from the OpenAPI file at build time, so the
+  code cannot drift from the contract without failing to compile.
 
-   `withdrawals`
+How `POST` works, in one transaction:
 
-   | Column | Type |
-   |--------|------|
-   | `id` | Integer (primary key) |
-   | `timeDepositId` | Integer (foreign key, required) |
-   | `amount` | Decimal (required) |
-   | `date` | Date (required) |
+1. Lock every deposit, ordered by id (`SELECT … FOR UPDATE`).
+2. Record the run with its idempotency key (`INSERT … ON CONFLICT DO NOTHING`). If the key exists, return the
+   original run (or `422` if it was sent with a different date) and change nothing.
+3. Run the unchanged calculator and save the new balances.
+4. Commit. On any failure everything rolls back, including the key, so the caller can simply retry.
 
-## Constraints and limitations
+## Design decisions and trade-offs
 
-- The existing calculation **results must be preserved** — the same inputs must produce the same
-  balances. Prove it with tests that assert **literal expected values**; do not re-implement the
-  calculation in the test code.
-- Handling invalid input, unknown plan types, or exceptions is **not required**.
-- A **single currency** is assumed.
-- The design must be **extensible** to accommodate future complexity in interest calculation.
-- Some details are deliberately left out of the brief — see the Assumptions section below.
+| Decision | Why | What it costs | Revisit when |
+|---|---|---|---|
+| The calculator keeps `double`; amounts become `NUMERIC(19,2)` only when stored or shown | Preserves production results exactly. A `BigDecimal` rewrite changes them: basic 18.00 gives 18.01 today but 18.02 with `BigDecimal` arithmetic. | `double` is not ideal for money | The business accepts a migration with reconciliation |
+| One transaction locks all deposits (READ COMMITTED + `FOR UPDATE`) | Atomic; concurrent runs execute one after another on committed balances, so no update is lost; readers never wait | Cost grows with the number of deposits (memory, lock time) | A run takes more than a few seconds: process in batches with a per-deposit "paid in this run" marker |
+| Mandatory `Idempotency-Key`, stored with the run in the same transaction | A scheduler that retries after a lost response cannot pay interest twice | Callers must generate keys | Several clients: scope keys per client |
+| Run-level audit (`balanceUpdateRuns`) only | Comes free with idempotency; answers "did the run happen, when, with which key" | No per-deposit history | Reconciliation or reversals are needed: add a ledger |
+| JDBC (`JdbcClient`) instead of JPA | `FOR UPDATE`, `ON CONFLICT` and the brief's quoted camelCase names stay explicit and reviewable | Some hand-written row mapping | The schema grows large |
+| No use-case interfaces in front of the services | One implementation and one driving adapter; an interface would add indirection without benefit | — | A second driving adapter (e.g. a message listener) appears |
+| Spring Boot 3.5 | Mature, well-known line chosen for the time box | Not the newest major version | Upgrade to 4.x (mechanical) |
 
-## Code quality
+The load assumptions behind these choices are in [ASSUMPTIONS.md](ASSUMPTIONS.md).
 
-- Adhere to SOLID principles, design patterns and clean-code practices where applicable.
-- Use any tools, frameworks or libraries you find suitable.
-- Preferred stack:
-  - Use an OpenAPI Swagger contract.
-  - Embrace Hexagonal Architecture.
-  - Follow atomic commit practices.
-  - Utilise testcontainers.
+## Tests
 
-## AI-assisted development
+- [`TimeDepositCalculatorTest`](java/src/test/java/org/ikigaidigital/TimeDepositCalculatorTest.java): 20
+  characterisation tests written **before** the refactoring, with literal expected values: every plan's age
+  boundaries, unknown plans, the rounding cases that only the original `double` arithmetic produces, the date stamp,
+  repeated calls and several deposits at once. Breaking the calculator on purpose in nine different ways (rounding
+  method, order of operations, each boundary, stamping, case-insensitive plans, interest carried between deposits)
+  makes them fail every time.
+- API tests over HTTP against a real PostgreSQL (Testcontainers): the `GET` response shape; the `POST` result and
+  stored balances; today's date; idempotent replays, `400` and `422`; a retry without a date after midnight; and two
+  concurrency tests. Removing the row lock makes the concurrency test fail (balances end at 12,010.00 instead of
+  12,020.01), which shows it really tests the lock.
+- [`ArchitectureTest`](java/src/test/java/org/ikigaidigital/ArchitectureTest.java): the dependency rules above.
 
-Set up and use an AI harness or agent workflow throughout the exercise, and document it in
-`AI_USAGE.md`. `AI_USAGE.md` must contain:
+## Project layout
 
-- the agent setup — a single agent or multiple agents, and briefly what the setup is / what each
-  agent does;
-- the model(s) you used;
-- the cost — approximate subscription or API spend, tokens if known.
-
-## Assumptions
-
-Record your assumptions in `ASSUMPTIONS.md`. Some details are left out of this brief on purpose:
-for each one you notice, write a line or two — what was unclear, what you assumed, and why.
-Assumptions belong only in `ASSUMPTIONS.md`.
-
-## Submission
-
-- Provide clear instructions on how to trigger the endpoints using the Swagger contract.
-- **Do not** create a pull request or a new branch in the ikigai-digital repository. Fork the
-  repository into your own public GitHub repository and develop the solution there.
-- Email the link to your public GitHub repository.
-- The final solution must include **exactly two API endpoints**.
-- Include `ASSUMPTIONS.md` (see above).
-- Include `AI_USAGE.md` (see above).
-- Include tests that show your work did not change the existing calculator's results. Assert
-  literal expected values; do not re-implement the calculation in the test code.
+```
+java/
+├── compose.yaml                          local PostgreSQL for spring-boot:run
+├── src/main/resources/
+│   ├── static/openapi/time-deposits.yaml the API contract (source of truth)
+│   ├── db/migration/                     schema (Flyway)
+│   └── db/seed/                          demo data, kept apart from the schema
+└── src/main/java/org/ikigaidigital/
+    ├── TimeDeposit, TimeDepositCalculator, InterestRule, AnnualRateInterestRule, Money, Withdrawal
+    ├── application/                      use cases and ports
+    ├── adapter/in/web/                   controller, correlation-id filter, error handling
+    ├── adapter/out/persistence/          JDBC repositories
+    └── bootstrap/                        Spring Boot application and wiring
+```
