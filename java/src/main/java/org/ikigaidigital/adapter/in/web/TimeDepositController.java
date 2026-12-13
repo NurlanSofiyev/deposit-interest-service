@@ -7,21 +7,30 @@ import org.ikigaidigital.adapter.in.web.api.TimeDepositsApi;
 import org.ikigaidigital.adapter.in.web.api.model.BalanceUpdateRunDto;
 import org.ikigaidigital.adapter.in.web.api.model.TimeDepositDto;
 import org.ikigaidigital.adapter.in.web.api.model.WithdrawalDto;
+import org.ikigaidigital.application.BalanceUpdateResult;
+import org.ikigaidigital.application.BalanceUpdateRun;
+import org.ikigaidigital.application.BalanceUpdateService;
 import org.ikigaidigital.application.TimeDepositQueryService;
 import org.ikigaidigital.application.TimeDepositWithWithdrawals;
+import org.ikigaidigital.application.UpdateBalancesCommand;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.List;
 
 @RestController
 class TimeDepositController implements TimeDepositsApi {
 
-    private final TimeDepositQueryService queryService;
+    private static final String IDEMPOTENT_REPLAYED_HEADER = "Idempotent-Replayed";
 
-    TimeDepositController(TimeDepositQueryService queryService) {
+    private final TimeDepositQueryService queryService;
+    private final BalanceUpdateService balanceUpdateService;
+
+    TimeDepositController(TimeDepositQueryService queryService, BalanceUpdateService balanceUpdateService) {
         this.queryService = queryService;
+        this.balanceUpdateService = balanceUpdateService;
     }
 
     @Override
@@ -31,7 +40,13 @@ class TimeDepositController implements TimeDepositsApi {
 
     @Override
     public ResponseEntity<BalanceUpdateRunDto> updateBalances(String idempotencyKey, LocalDate date) {
-        throw new UnsupportedOperationException("Not implemented yet");
+        BalanceUpdateResult result = balanceUpdateService.updateBalances(
+                new UpdateBalancesCommand(idempotencyKey, date, CorrelationIdFilter.currentCorrelationId()));
+        ResponseEntity.BodyBuilder response = ResponseEntity.ok();
+        if (result.replayed()) {
+            response.header(IDEMPOTENT_REPLAYED_HEADER, "true");
+        }
+        return response.body(toDto(result.run()));
     }
 
     private static TimeDepositDto toDto(TimeDepositWithWithdrawals item) {
@@ -43,6 +58,15 @@ class TimeDepositController implements TimeDepositsApi {
                 .openedDate(deposit.getOpenedDate())
                 .lastInterestAppliedDate(deposit.getLastInterestAppliedDate())
                 .withdrawals(item.withdrawals().stream().map(TimeDepositController::toDto).toList());
+    }
+
+    private static BalanceUpdateRunDto toDto(BalanceUpdateRun run) {
+        return new BalanceUpdateRunDto()
+                .runId(run.id())
+                .idempotencyKey(run.idempotencyKey())
+                .asOfDate(run.asOfDate())
+                .depositsProcessed(run.depositsProcessed())
+                .executedAt(run.executedAt().atOffset(ZoneOffset.UTC));
     }
 
     private static WithdrawalDto toDto(Withdrawal withdrawal) {

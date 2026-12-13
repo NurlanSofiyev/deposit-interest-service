@@ -28,6 +28,9 @@ abstract class ApiTestSupport {
     @Autowired
     protected JdbcClient jdbc;
 
+    @Autowired
+    protected MutableClock clock;
+
     protected RestClient api;
 
     @BeforeEach
@@ -36,7 +39,8 @@ abstract class ApiTestSupport {
                 .baseUrl("http://localhost:" + port)
                 .defaultStatusHandler(HttpStatusCode::isError, (request, response) -> { })
                 .build();
-        jdbc.sql("TRUNCATE \"withdrawals\", \"timeDeposits\" CASCADE").update();
+        jdbc.sql("TRUNCATE \"withdrawals\", \"timeDeposits\", \"balanceUpdateRuns\" RESTART IDENTITY CASCADE").update();
+        clock.setInstant(IntegrationTestConfiguration.NOW);
     }
 
     protected void insertDeposit(int id, String planType, String balance, LocalDate openedDate,
